@@ -1,0 +1,262 @@
+#include <Wire.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+#include <WiFi.h>
+#include <HTTPClient.h>
+#include <ArduinoJson.h>
+
+// ===== OLED DISPLAY =====
+#define SCREEN_WIDTH 128
+#define SCREEN_HEIGHT 64
+#define OLED_ADDR 0x3C
+
+// YOUR CORRECT PIN SETUP
+#define I2C_SDA 7
+#define I2C_SCL 6
+
+// Color zones (hardware fixed)
+#define YELLOW_ZONE_HEIGHT 16  // First 16 rows are permanently yellow
+#define BLUE_ZONE_START 16     // Everything below is blue
+
+Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, -1);
+
+// ===== WI-FI =====
+const char* ssid = "YOUR_SSID";     
+const char* password = "YOUR_PASSWORD";
+
+// ===== NEWS URL =====
+const char* newsURL = "https://api.rss2json.com/v1/api.json?rss_url=https://feeds.bbci.co.uk/news/rss.xml";
+
+String headlines[10];
+int headlineCount = 0;
+int currentHeadline = 0;
+
+// ===== SETUP =====
+void setup() {
+  Serial.begin(115200);
+  delay(1000);
+  
+  Serial.println("\n=== ESP32-C3 News Ticker ===");
+  Serial.println("SDA=GPIO7, SCL=GPIO6");
+  Serial.println("Yellow zone: rows 0-15");
+  Serial.println("Blue zone: rows 16-63");
+  
+  // Init OLED with correct pins
+  Wire.begin(I2C_SDA, I2C_SCL);
+  
+  if (!display.begin(SSD1306_SWITCHCAPVCC, OLED_ADDR)) {
+    Serial.println(" OLED not found!");
+    while (true) delay(10);
+  }
+  
+  display.clearDisplay();
+  display.setTextSize(1);
+  display.setTextColor(SSD1306_WHITE);
+  
+  // === YELLOW ZONE (rows 0-15) - Permanent header ===
+  display.setCursor(0, 0);
+  display.println("=== NEWS TICKER ===");
+  
+  // === BLUE ZONE (rows 16-63) ===
+  display.setCursor(0, 16);
+  display.println("Connecting WiFi...");
+  display.display();
+  
+  // Connect WiFi
+  WiFi.begin(ssid, password);
+  Serial.print("Connecting");
+  
+  int attempts = 0;
+  while (WiFi.status() != WL_CONNECTED && attempts < 20) {
+    delay(500);
+    Serial.print(".");
+    attempts++;
+  }
+  
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.println("\n WiFi connected!");
+    
+    // Clear ONLY the blue zone (rows 16-63)
+    display.fillRect(0, BLUE_ZONE_START, SCREEN_WIDTH, SCREEN_HEIGHT - BLUE_ZONE_START, SSD1306_BLACK);
+    display.setCursor(0, 16);
+    display.println(" WiFi OK!");
+    display.println("Fetching news...");
+    display.display();
+    
+    fetchNews();
+  } else {
+    Serial.println("\n WiFi failed!");
+    display.fillRect(0, BLUE_ZONE_START, SCREEN_WIDTH, SCREEN_HEIGHT - BLUE_ZONE_START, SSD1306_BLACK);
+    display.setCursor(0, 16);
+    display.println(" WiFi FAILED!");
+    display.println("Check credentials");
+    display.display();
+  }
+  
+  delay(2000);
+}
+
+// ===== FETCH NEWS =====
+void fetchNews() {
+  if (WiFi.status() != WL_CONNECTED) return;
+  
+  HTTPClient http;
+  http.begin(newsURL);
+  http.setTimeout(10000);
+  
+  Serial.println(" Fetching news...");
+  int httpCode = http.GET();
+  
+  if (httpCode == 200) {
+    String payload = http.getString();
+    Serial.println(" News received!");
+    
+    StaticJsonDocument<4096> doc;
+    DeserializationError error = deserializeJson(doc, payload);
+    
+    if (!error) {
+      JsonArray items = doc["items"];
+      headlineCount = 0;
+      
+      for (JsonObject item : items) {
+        if (headlineCount < 10) {
+          const char* title = item["title"];
+          if (title && strlen(title) > 0) {
+            headlines[headlineCount] = String(title);
+            Serial.print("  ");
+            Serial.println(headlines[headlineCount]);
+            headlineCount++;
+          }
+        }
+      }
+      
+      if (headlineCount == 0) {
+        headlines[0] = "No news found";
+        headlineCount = 1;
+      }
+      
+      Serial.print(" Loaded ");
+      Serial.print(headlineCount);
+      Serial.println(" headlines");
+      
+      // Update the header with count (in yellow zone)
+      updateHeader(currentHeadline);
+      
+      // Show first headline (in blue zone)
+      showHeadline(currentHeadline);
+      
+    } else {
+      Serial.println(" JSON parse error");
+      headlines[0] = "JSON Error";
+      headlineCount = 1;
+      updateHeader(0);
+      showHeadline(0);
+    }
+    
+  } else {
+    Serial.print(" HTTP error: ");
+    Serial.println(httpCode);
+    headlines[0] = "Error: " + String(httpCode);
+    headlineCount = 1;
+    updateHeader(0);
+    showHeadline(0);
+  }
+  
+  http.end();
+}
+
+// ===== UPDATE YELLOW HEADER (rows 0-15) =====
+void updateHeader(int index) {
+  // Clear ONLY the yellow zone (rows 0-15)
+  display.fillRect(0, 0, SCREEN_WIDTH, YELLOW_ZONE_HEIGHT, SSD1306_BLACK);
+  display.setCursor(0, 0);
+  display.setTextSize(1);
+  display.setTextColor(SSD1306_WHITE);
+  
+  // Line 1: Title
+  display.println("=== NEWS TICKER ===");
+  
+  // Line 2: Counter
+  display.print(" ");
+  display.print(index + 1);
+  display.print("/");
+  display.println(headlineCount);
+  
+  display.display();
+}
+
+// ===== DISPLAY HEADLINE IN BLUE ZONE (rows 16-63) =====
+void showHeadline(int index) {
+  // Clear ONLY the blue zone (rows 16-63)
+  display.fillRect(0, BLUE_ZONE_START, SCREEN_WIDTH, SCREEN_HEIGHT - BLUE_ZONE_START, SSD1306_BLACK);
+  display.setCursor(0, 16);
+  display.setTextSize(1);
+  display.setTextColor(SSD1306_WHITE);
+  
+  String text = headlines[index];
+  int lineLength = 21; // ~21 chars per line on 128px width
+  int startPos = 0;
+  int lineNum = 0;
+  
+  // Max 4 lines in blue zone (rows 16-63 = 48 pixels / 12px per line = 4 lines)
+  while (startPos < text.length() && lineNum < 4) {
+    int endPos = startPos + lineLength;
+    if (endPos > text.length()) endPos = text.length();
+    
+    // Try to break at space for nice word wrapping
+    if (endPos < text.length()) {
+      int spacePos = text.lastIndexOf(' ', endPos);
+      if (spacePos > startPos) {
+        endPos = spacePos;
+      }
+    }
+    
+    display.println(text.substring(startPos, endPos));
+    startPos = endPos + 1;
+    lineNum++;
+  }
+  
+  // If there's more text, show "..." on last line
+  if (startPos < text.length() && lineNum == 4) {
+    display.setCursor(0, 16 + (lineNum * 12));
+    display.print("...");
+  }
+  
+  display.display();
+}
+
+// ===== SHOW STATUS IN BLUE ZONE =====
+void showStatus(String message) {
+  display.fillRect(0, BLUE_ZONE_START, SCREEN_WIDTH, SCREEN_HEIGHT - BLUE_ZONE_START, SSD1306_BLACK);
+  display.setCursor(0, 16);
+  display.setTextSize(1);
+  display.setTextColor(SSD1306_WHITE);
+  display.println(message);
+  display.display();
+}
+
+// ===== LOOP =====
+void loop() {
+  if (headlineCount > 0) {
+    // Update header with current counter
+    updateHeader(currentHeadline);
+    
+    // Show the headline in blue zone
+    showHeadline(currentHeadline);
+    
+    // Move to next headline
+    currentHeadline = (currentHeadline + 1) % headlineCount;
+    
+    // Refresh news every 5 minutes
+    static unsigned long lastFetch = 0;
+    if (millis() - lastFetch > 300000) { // 5 minutes
+      lastFetch = millis();
+      Serial.println("\n Refreshing news...");
+      
+      showStatus(" Updating news...");
+      fetchNews();
+    }
+  }
+  
+  delay(5000); // Show each headline for 5 seconds
+}
